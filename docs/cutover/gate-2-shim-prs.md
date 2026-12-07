@@ -1,7 +1,7 @@
 # Gate 2 — cutover PR drafts (DRAFT text only)
 
 **Do not apply before gate 2 is met** (condition block in `gate-2-runbook.md`: `bs onboard` and `bs doctor` green on the Mac *and* on
-`yogaNovo`, memory round-trip from each). These are the PR descriptions and diffs to open once it is. The replacement contents live in
+`surface-laptop-5`, memory round-trip from each). These are the PR descriptions and diffs to open once it is. The replacement contents live in
 `docs/cutover/staged/`; nothing here has been applied, pushed or opened, and each repo below needs its own worktree/branch when the
 time comes. One PR per repo, one commit per row of the runbook's "Repo changes" table, so a regression reverts one commit.
 
@@ -34,7 +34,7 @@ Two commits.
 > checked out it pipes the public `install.sh`. `dotclaude-self-update.sh`, `apply-settings-template.sh` and
 > `apply-canonical-hooks.sh` are untouched (spec §8). `docs/gateway-sessions.md` becomes the command table that points at `bs`.
 >
-> Gate 2 evidence: `boot-slapper/docs/evidence/mac-studio-2026-09-24.json`, `docs/evidence/yogaNovo-<date>.json`, and the memory
+> Gate 2 evidence: `boot-slapper/docs/evidence/mac-studio-2026-09-24.json`, `docs/evidence/surface-laptop-5-<date>.json`, and the memory
 > round-trip note (`docs/cutover/gate-2-evidence-macos-roundtrip.md`, accepted version).
 >
 > Verification: `bash -n bootstrap.sh`; `bootstrap.sh --doctor` prints the same `✓/!/✗` lines the parity test maps
@@ -58,7 +58,7 @@ Two commits (one per shell).
 > `install.sh`'s closing hint (`~/.claude/bootstrap.sh --doctor`, ~line 251) becomes `bs doctor`.
 >
 > Verification: `bash -n install.sh`; on a scratch macOS user or after `--skip-brew`, step 3 reaches the boot-slapper plan screen;
-> the Windows change is checked on `yogaNovo` (`[scriptblock]::Create` parse plus a real run).
+> the Windows change is checked on `surface-laptop-5` (`[scriptblock]::Create` parse plus a real run).
 >
 > Review points: `install.ps1` step 4 currently runs bootstrap under Git Bash — the staged replacement is PowerShell-native, so the
 > Git Bash prerequisite may become unnecessary for step 3 (do not remove it in this PR).

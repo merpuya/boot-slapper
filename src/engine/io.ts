@@ -41,6 +41,9 @@ export interface Io {
   killLive?(): void;
 }
 
+/** How long a cancelled child gets to exit on SIGTERM before it is SIGKILLed (non-win32). */
+const SIGKILL_GRACE_MS = 2_000;
+
 export class RealIo implements Io {
   readonly env = process.env;
   readonly platform = osPlatform();
@@ -54,7 +57,13 @@ export class RealIo implements Io {
     for (const child of this.live) {
       // A process tree on Windows (npm → node → …) survives a plain kill of its root.
       if (this.platform === "win32" && child.pid !== undefined) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
-      else child.kill("SIGTERM");
+      else {
+        child.kill("SIGTERM");
+        // A child that traps or ignores SIGTERM would keep the CLI waiting on it: escalate if it is still alive after a grace period.
+        const escalate = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }, SIGKILL_GRACE_MS);
+        escalate.unref();
+        child.once("exit", () => clearTimeout(escalate));
+      }
       // SIGTERM reaches only the direct child. A descendant that inherited its pipes keeps them referenced, and the CLI now ends by
       // letting the event loop drain (so a large stdout is not truncated), so it would wait for that descendant. Release our ends
       // so a cancelled run exits once the child itself is gone, whatever its descendants do. (exec still resolves on 'close',
