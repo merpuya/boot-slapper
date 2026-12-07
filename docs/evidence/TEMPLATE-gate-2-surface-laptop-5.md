@@ -80,7 +80,7 @@ L="$LOCALAPPDATA/Claude-3p/Logs/main.log"; T0='YYYY-MM-DD HH:MM:SS'; for p in '\
 
 ## 5. Memory round-trip (runbook step 5), both directions
 
-The device config maps only `dotfiles`. `devices/mac-studio.kearnsapuya.net.json` does not list `dotfiles` (it maps boot-slapper, dotclaude, maude-stacks and mecp), so on mac-studio it is auto-mapped at run time at best: run `sync-memory --device mac-studio list` first and record whether `dotfiles` is mapped there. If it is not, map it (`sync-memory map … --apply`, with a `~/projects/dotfiles` checkout) before the probe. Project used: `dotfiles`; mapped on mac-studio by: ____.
+The device config maps only `dotfiles`. `devices/mac-studio.kearnsapuya.net.json` does not list `dotfiles` (it maps boot-slapper, dotclaude, maude-stacks and mecp), so on mac-studio it is auto-mapped at run time at best: run `sync-memory --device mac-studio.kearnsapuya.net list` first and record whether `dotfiles` is mapped there. If it is not, map it (`sync-memory map … --apply`, with a `~/projects/dotfiles` checkout) before the probe. Project used: `dotfiles`; mapped on mac-studio by: ____.
 
 Probe mechanism: create the probe file in the mapped memory dir, `sync-memory --device pa-surface-laptop-5 push`,
 `node ~/.claude/scripts/memory-auto-sync.mjs end`, then `node ~/.claude/scripts/memory-auto-sync.mjs start` on the other box. Probe files:
