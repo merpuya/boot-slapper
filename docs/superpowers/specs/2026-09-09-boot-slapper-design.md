@@ -281,7 +281,7 @@ Three gates; the bash keeps working until the port is proven.
 | Gate | Condition | Change |
 |---|---|---|
 | 1 | `bs doctor` and `bootstrap.sh --doctor` agree on the current mac (parity test in CI) | none — both live |
-| 2 | `bs onboard` green on the new mac and on an **unmanaged** Windows box — `yogaNovo`, decided 2026-09-17 (see note); `doctor` green on both; memory-sync round-trip verified from each | `dotclaude/bootstrap.sh` → 15-line shim calling `bs onboard`; `dotfiles/install.sh`/`.ps1` step 3 → the shim; `claude-gw.zsh` removed from dotfiles |
+| 2 | `bs onboard` green on the new mac and on an **unmanaged** Windows box — `surface-laptop-5` since 2026-12-06 (was `yogaNovo`, decided 2026-09-17; see note); `doctor` green on both; memory-sync round-trip verified from each | `dotclaude/bootstrap.sh` → 15-line shim calling `bs onboard`; `dotfiles/install.sh`/`.ps1` step 3 → the shim; `claude-gw.zsh` removed from dotfiles |
 | 3 | one week of SessionStart/End hooks with no sync drift on the fleet | `claude-memory-sync/install.sh` deprecated in place |
 
 Each gate is one commit per affected repo with a handoff note; a regression reverts
@@ -308,6 +308,10 @@ default store with `live: false` rather than an observed one. So the box cannot 
 write path, the `.ps1` helper spawn, or v2-entry survival either; choosing it as gate 2's target is a
 decision about *where* to prove Windows, not a result. Sign into third-party mode and open Cowork once
 before expecting any of those three to close.
+
+**Amended 2026-12-06: `yogaNovo` is retired as the gate box.** The Windows leg now targets `surface-laptop-5` (x64; device label
+`pa-surface-laptop-5`; unmanaged status to be proven on the box), which also closes the arm64-only gap above. The `yogaNovo` text above is
+kept as the 2026-09-17 record; the current plan is `docs/cutover/gate-2-runbook.md`.
 
 ## 7. Repo layout, errors, testing
 

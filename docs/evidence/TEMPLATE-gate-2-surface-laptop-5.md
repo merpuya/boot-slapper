@@ -5,7 +5,7 @@ and its memory round-trip). Source of the checklist: `docs/cutover/gate-2-runboo
 steps 3-5, the status table).
 
 How to use: copy this file to the boot-slapper checkout as `docs/cutover/gate-2-evidence-surface-laptop-5.md`, fill every `____` during the
-sitting, and commit it together with `docs/evidence/surface-laptop-5-<date>.json` (the raw doctor output, runbook step 4). One commit each.
+sitting, and commit it together with `docs/evidence/surface-laptop-5-<date>.json` (the raw doctor output, runbook step 4; the file name uses the short box name, as `mac-studio-2026-09-24.json` does, not the device label). One commit each.
 Do the Windows hook probes (dotclaude `node-cli-windows-field-observations`) first, in the same sitting, before Desktop is closed for
 onboarding.
 
@@ -19,7 +19,7 @@ UNVERIFIED until it is run on the box; the box has not been touched yet.
 | Field | Value |
 |---|---|
 | Date / operator | ____ / ____ |
-| Box | Surface Laptop 5, x64 (owner's stated architecture), personal. Unmanaged status to be proven in section 1 |
+| Box | Surface Laptop 5, x64 (owner's stated architecture). Unmanaged status to be proven in section 1 |
 | Device config | `claude-memory-sync/devices/pa-surface-laptop-5.json` (label `pa-surface-laptop-5`, platform `mingw64_nt-10.0-26300`, maps `dotfiles`) |
 | Device label (`env.label` in the doctor JSON) | ____ (must match the device config; if it differs, stop and reconcile the config first) |
 | boot-slapper checkout | `git -C <checkout> rev-parse --short HEAD` = ____; tree clean? ____ |
@@ -30,7 +30,7 @@ UNVERIFIED until it is run on the box; the box has not been touched yet.
 ## 1. Preconditions (runbook prerequisites and step 3)
 
 - [ ] MeCP device token minted for this box and installed (runbook prerequisite 1). `~/.config/mecp/api_key` holds a three-segment JWT (`eyJ…`), not a 39-character master key. Shape check result: ____
-- [ ] `HKLM\SOFTWARE\Policies\Claude` is absent, or holds only app-behaviour keys (`disableAutoUpdates` …). Anything else means IT owns the configuration and the box is not the gate box: stop and re-pick. `powershell -NoProfile -Command "Test-Path 'HKLM:\SOFTWARE\Policies\Claude'"` -> ____ (UNVERIFIED)
+- [ ] `HKLM\SOFTWARE\Policies\Claude` is ABSENT (a precondition, not a diagnostic). If it exists at all, the box is not the unmanaged box this gate needs: stop and re-pick. `powershell -NoProfile -Command "Test-Path 'HKLM:\SOFTWARE\Policies\Claude'"` -> ____ (want False; UNVERIFIED). If True, list what is there for the record before re-picking: `powershell -NoProfile -Command "Get-Item 'HKLM:\SOFTWARE\Policies\Claude' | Select-Object -ExpandProperty Property"` -> ____
 - [ ] Claude Desktop installed from the `.msix` (not the `.exe`), not launched before onboard. Signed in to third-party mode, Cowork opened once, then Desktop QUIT before onboard. Result: ____
 - [ ] The four secrets present (`bs secrets check`): `cornell-ai-gateway`, `mecp-device-token`, `mecp-api-key`, `mct-sync-token`. Result: ____
 
@@ -46,7 +46,7 @@ UNVERIFIED until it is run on the box; the box has not been touched yet.
 ```
 bs doctor --json > docs/evidence/surface-laptop-5-<YYYY-MM-DD>.json
 ```
-Use the label from `env.label`, not a guess. Summarise it:
+The file name uses the short box name (`surface-laptop-5`); the device label is the `env.label` value inside the file, which must read `pa-surface-laptop-5` (section 0). Summarise it:
 
 ```
 node -e "const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));const c={};const bad=[];for(const [sec,arr] of Object.entries(d.checks))for(const k of arr){c[k.status]=(c[k.status]||0)+1;if(k.status!=='ok')bad.push(sec+'/'+k.id+' ['+k.status+'] '+k.message)};console.log(d.env.label,'status='+d.status,JSON.stringify(c));bad.forEach(x=>console.log('  '+x))" docs/evidence/surface-laptop-5-<date>.json
@@ -80,7 +80,7 @@ L="$LOCALAPPDATA/Claude-3p/Logs/main.log"; T0='YYYY-MM-DD HH:MM:SS'; for p in '\
 
 ## 5. Memory round-trip (runbook step 5), both directions
 
-The device config maps only `dotfiles`. `dotfiles` is mapped on `mac-studio` too, so it is the project used. Project used: `dotfiles`.
+The device config maps only `dotfiles`. `devices/mac-studio.kearnsapuya.net.json` does not list `dotfiles` (it maps boot-slapper, dotclaude, maude-stacks and mecp), so on mac-studio it is auto-mapped at run time at best: run `sync-memory --device mac-studio list` first and record whether `dotfiles` is mapped there. If it is not, map it (`sync-memory map … --apply`, with a `~/projects/dotfiles` checkout) before the probe. Project used: `dotfiles`; mapped on mac-studio by: ____.
 
 Probe mechanism: create the probe file in the mapped memory dir, `sync-memory --device pa-surface-laptop-5 push`,
 `node ~/.claude/scripts/memory-auto-sync.mjs end`, then `node ~/.claude/scripts/memory-auto-sync.mjs start` on the other box. Probe files:

@@ -39,6 +39,6 @@ live write to claude-memory-sync and was deliberately not done overnight.
 
 ## What this does not cover
 
-- The Windows leg (yogaNovo) is separate and untouched: it maps no project that mac-studio also maps until `mecp` is mapped there.
+- The Windows leg (`surface-laptop-5`, which replaced the retired `yogaNovo`) is separate and untouched: its device config maps only `dotfiles`, which `devices/mac-studio.kearnsapuya.net.json` does not list, so that round-trip needs `dotfiles` mapped on mac-studio first (see the runbook's Status section).
 - `sync-memory --device mac-studio... pull` was not run; only history and on-disk state were read.
 - Files AV01 only *modified* (every `MEMORY.md` index) are not counted above; they are merged, not copied.
