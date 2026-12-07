@@ -14,6 +14,8 @@ export const HOOK_SCRIPTS = ["memory-auto-sync.mjs", "load-mecp-context.mjs"] as
 export interface DeviceConfig { device_label: string; platform: string; mappings: Record<string, string>; [k: string]: unknown }
 
 /** detect → plan channel: State.details prefixes. */
+/** The coverage check names at most this many unmapped memory dirs in its message; the full list rides in `details`. */
+const COVERAGE_MESSAGE_CAP = 5;
 export const D = { clone: "claude-memory-sync repo absent", config: "no device config for", unmapped: "unmapped memory dir(s):" } as const;
 
 /** Device files are committed and shared across machines; the fleet writes C:/Users/… on Windows. */
@@ -179,8 +181,10 @@ export const projectMemory: Artifact = {
     out.push(r.code === 0 ? { id: "resolves", status: "ok", message: "sync-memory list resolves this device's config" } : { id: "resolves", status: "error", message: "sync-memory list failed — device config unresolvable" });
     const mappedN = Object.keys(f.config.mappings ?? {}).length;
     const un = f.unmapped.map((u) => u.encoded);
-    if (mappedN === 0 && un.length) out.push({ id: "coverage", status: "error", message: `device config maps NOTHING but memory dirs exist — sync is dead: ${un.join(" ")} — run bs onboard` });
-    else if (un.length) out.push({ id: "coverage", status: "warn", message: `${mappedN} mapped; these memory dirs are NOT synced: ${un.join(" ")}` });
+    const shown = un.slice(0, COVERAGE_MESSAGE_CAP).join(" ") + (un.length > COVERAGE_MESSAGE_CAP ? ` (+${un.length - COVERAGE_MESSAGE_CAP} more of ${un.length})` : "");
+    const details = un.length > COVERAGE_MESSAGE_CAP ? { details: un } : {};
+    if (mappedN === 0 && un.length) out.push({ id: "coverage", status: "error", message: `device config maps NOTHING but memory dirs exist — sync is dead: ${shown} — run bs onboard`, ...details });
+    else if (un.length) out.push({ id: "coverage", status: "warn", message: `${mappedN} mapped; these memory dirs are NOT synced: ${shown}`, ...details });
     else out.push({ id: "coverage", status: "ok", message: `all ${mappedN} memory dir(s) on this device are mapped` });
     return out;
   },

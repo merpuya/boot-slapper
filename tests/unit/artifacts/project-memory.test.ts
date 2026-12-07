@@ -151,6 +151,28 @@ describe("project-memory", () => {
     expect((await projectMemory.verify(missing)).map((c) => [c.id, c.status])).toEqual([["repo", "ok"], ["hook-scripts", "ok"], ["device-config", "error"]]);
   });
 
+  it("verify caps the coverage message at a count plus 5 entries; the full list rides in details", async () => {
+    const many = Array.from({ length: 12 }, (_, i) => `-Users-aca34-scratch-${String(i).padStart(2, "0")}`);
+    for (const files of [{ ...scripts, [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: { mecp: MEM("-Users-aca34-projects-mecp") } }) }, { [`${REPO}/devices/BOX.json`]: "{\"device_label\":\"BOX\",\"platform\":\"darwin\",\"mappings\":{}}\n" }]) {
+      const { ctx, io } = await makeCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, ...many.map(MEM)], files });
+      fakes(io);
+      const cov = (await projectMemory.verify(ctx)).find((c) => c.id === "coverage")!;
+      const shown = many.filter((e) => cov.message.includes(e));
+      expect(shown).toEqual(many.slice(0, 5));
+      expect(cov.message).toMatch(/\b12\b/);
+      expect(cov.message).toMatch(/\+7 more/);
+      expect(cov.details).toEqual(many);
+    }
+  });
+
+  it("verify leaves details off when the unmapped list fits under the cap", async () => {
+    const { ctx, io } = await makeCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, ...memDirs], files: { ...scripts, [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: { mecp: MEM("-Users-aca34-projects-mecp") } }) } });
+    fakes(io);
+    const cov = (await projectMemory.verify(ctx)).find((c) => c.id === "coverage")!;
+    expect(cov.message).not.toMatch(/more/);
+    expect(cov).not.toHaveProperty("details");
+  });
+
   it("an invalid device config blocks instead of being overwritten", async () => {
     const { ctx } = await makeCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: repoDirs, files: { ...scripts, [`${REPO}/devices/BOX.json`]: "{nope" } });
     expect(await projectMemory.detect(ctx)).toEqual({ kind: "blocked", reason: "devices/BOX.json is not valid JSON — fix it by hand, then re-run" });

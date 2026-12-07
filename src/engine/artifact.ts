@@ -17,7 +17,8 @@ export type State =
 export interface Step { id: string; title: string; interactive?: boolean; secret?: SecretRef }
 /** `info` is informational only: it never fails or warns the doctor (see worstStatus). */
 export type CheckStatus = "ok" | "info" | "warn" | "error";
-export interface Check { id: string; status: CheckStatus; message: string }
+/** `details` is optional full-fidelity detail (e.g. an uncapped list) kept out of `message`; emitted in `--json`, not in text output. */
+export interface Check { id: string; status: CheckStatus; message: string; details?: string[] }
 
 export class InteractiveRequired extends Error {
   constructor(label: string) { super(`interactive input required: ${label}`); this.name = "InteractiveRequired"; }
