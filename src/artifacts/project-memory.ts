@@ -13,9 +13,9 @@ interface Opts { sshUrl: string; httpsUrl: string; dir?: string }
 export const HOOK_SCRIPTS = ["memory-auto-sync.mjs", "load-mecp-context.mjs"] as const;
 export interface DeviceConfig { device_label: string; platform: string; mappings: Record<string, string>; [k: string]: unknown }
 
-/** detect → plan channel: State.details prefixes. */
 /** The coverage check names at most this many unmapped memory dirs in its message; the full list rides in `details`. */
 const COVERAGE_MESSAGE_CAP = 5;
+/** detect → plan channel: State.details prefixes. */
 export const D = { clone: "claude-memory-sync repo absent", config: "no device config for", unmapped: "unmapped memory dir(s):" } as const;
 
 /** Device files are committed and shared across machines; the fleet writes C:/Users/… on Windows. */
