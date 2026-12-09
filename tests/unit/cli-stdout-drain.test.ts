@@ -12,14 +12,21 @@ const LABEL = "drain-fixture";
 const home = mkdtempSync(path.join(tmpdir(), "bs-drain-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-/** A throwaway HOME whose project-memory.coverage check emits a message far over 64 KiB (many unmapped memory dirs). Never the real home. */
+/** A throwaway HOME whose project-memory.coverage check emits a message far over 64 KiB (many unmapped, non-skipped memory dirs). Never the real home. */
 function buildHome(dirs: number): void {
   const repo = path.join(home, "projects", "claude-memory-sync");
   mkdirSync(path.join(repo, ".git"), { recursive: true });
   mkdirSync(path.join(repo, "devices"), { recursive: true });
   mkdirSync(path.join(repo, "projects"), { recursive: true });
   writeFileSync(path.join(repo, "devices", `${LABEL}.json`), JSON.stringify({ device_label: LABEL, platform: "test", mappings: { kept: path.join(home, "elsewhere") } }));
-  for (let i = 0; i < dirs; i++) mkdirSync(path.join(home, ".claude", "projects", `-fixture-${String(i).padStart(4, "0")}-${"x".repeat(60)}`, "memory"), { recursive: true });
+  // Real repos under ~/projects with a non-empty memory dir: the only shape the coverage check still counts as unsynced (automap skips empty, gone, denied and outside dirs).
+  for (let i = 0; i < dirs; i++) {
+    const repoPath = path.join(home, "projects", `fixture-${String(i).padStart(4, "0")}-${"x".repeat(60)}`);
+    mkdirSync(repoPath, { recursive: true });
+    const mem = path.join(home, ".claude", "projects", repoPath.replace(/[^A-Za-z0-9]/g, "-"), "memory");
+    mkdirSync(mem, { recursive: true });
+    writeFileSync(path.join(mem, "MEMORY.md"), "- x\n");
+  }
 }
 
 const runPiped = (): Promise<{ stdout: string; code: number | null }> =>

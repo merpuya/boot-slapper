@@ -37,6 +37,10 @@ describe.skipIf(!existsSync(BOOTSTRAP))("doctor parity (gate 1)", () => {
       if (b === undefined) { diffs.push(`${id}: not found in bash output`); continue; }
       if (t === undefined) { diffs.push(`${id}: not found in bs output`); continue; }
       if (id === "prereqs.node" && b === "warn" && t !== "error") continue;  // bs is stricter on node by design
+      // bootstrap.sh's coverage block counts every unmapped memory dir as NOT synced. bs counts only the dirs claude-memory-sync automap
+      // neither maps nor skips by design, so a device whose unmapped dirs are all auto-mapped or skipped is warn there and ok here.
+      // Remove this once dotclaude's coverage block reads automap's answer too (project-memory-coverage-automap-alignment).
+      if (id === "project-memory.coverage" && b === "warn" && t === "ok") continue;
       if (b !== t) diffs.push(`${id}: bash=${b} bs=${t}`);
     }
     expect(diffs).toEqual([]);
