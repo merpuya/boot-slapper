@@ -230,24 +230,27 @@ describe("project-memory", () => {
     expect((await projectMemory.verify(ctx)).find((c) => c.id === "coverage")).toMatchObject({ status: "ok", message: expect.stringMatching(/^all 1 memory dir\(s\) .* mapped — 1 more skipped .*\(1 outside\)$/), details: ["-private-tmp-x — skipped (outside): not under a repo root"] });
   });
 
-  it("a device mapping nothing still errors on dirs outside the default repo roots: only automap itself may call them skipped", async () => {
+  it("fallback, device mapping nothing: dirs outside the default repo roots or denied by name still error; only automap itself may skip them", async () => {
     const OUT = MEM("-private-tmp-x"), ELSEWHERE = MEM("-h-code-realrepo");
     const { ctx, io } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, OUT, ELSEWHERE, "/h/code/realrepo"], files: { ...scripts, [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: {} }) } });
     fakes(io);
     const cov = (await projectMemory.verify(ctx)).find((c) => c.id === "coverage")!;
     expect(cov.status).toBe("error");
-    expect(cov.message).toMatch(/^device config maps NOTHING but memory dirs exist — sync is dead: -h-code-realrepo -private-tmp-x \(2 outside the default repo roots;/);
-    expect(cov.details).toHaveLength(2);
+    expect(cov.message).toMatch(/^device config maps NOTHING but memory dirs exist — sync is dead: -h-code-realrepo -private-tmp-x \(2 outside the default repo roots or denied by name;/);
+    expect(cov.details).toEqual(["-h-code-realrepo — counted (outside: not under a repo root): only automap itself may skip it on a device that maps nothing", "-private-tmp-x — counted (outside: not under a repo root): only automap itself may skip it on a device that maps nothing"]);
+    const { ctx: c2, io: io2 } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, "/h/projects/old-archive", MEM("-h-projects-old-archive")], files: { ...scripts, [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: {} }) } });
+    fakes(io2);
+    expect((await projectMemory.verify(c2)).find((c) => c.id === "coverage")).toMatchObject({ status: "error", message: expect.stringMatching(/sync is dead: -h-projects-old-archive \(1 outside the default repo roots or denied by name;/) });
   });
 
-  it("a device mapping nothing whose only memory dirs are empty, denied or gone is ok, with the names in details", async () => {
+  it("fallback, device mapping nothing whose only memory dirs are empty or gone: ok (no project memory to lose), names in details", async () => {
     const EMPTY = MEM("-h-projects-emptyone");
-    const { ctx, io } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, "/h/projects/emptyone", EMPTY, MEM("-h-projects-old-archive"), MEM("-h-projects-deleted-repo")], files: { ...scripts, [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: {} }) } });
+    const { ctx, io } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, "/h/projects/emptyone", EMPTY, MEM("-h-projects-deleted-repo")], files: { ...scripts, [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: {} }) } });
     fakes(io);
     io.files.delete(`${EMPTY}/MEMORY.md`);
     const cov = (await projectMemory.verify(ctx)).find((c) => c.id === "coverage")!;
-    expect(cov).toMatchObject({ status: "ok", message: expect.stringMatching(/^all 0 memory dir\(s\) on this device are mapped — 3 more skipped .*\(1 gone, 1 empty, 1 denied\)$/) });
-    expect(cov.details).toHaveLength(3);
+    expect(cov).toMatchObject({ status: "ok", message: expect.stringMatching(/^all 0 memory dir\(s\) on this device are mapped — 2 more skipped .*\(1 gone, 1 empty\)$/) });
+    expect(cov.details).toHaveLength(2);
   });
 
   describe("coverage from claude-memory-sync automap's own answer (sync-memory map --check --offline)", () => {

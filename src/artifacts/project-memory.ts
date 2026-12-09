@@ -201,15 +201,16 @@ export async function lossyProjectDir(io: Io, os: Os, root: string, rest: string
 }
 
 /** The coverage check's inputs: what the device config maps, what is not synced (with a reason when one is known), and what is
- *  skipped by design. `outsideCounts` = a device mapping nothing still errors on dirs skipped as "outside" (the doctor's port cannot
- *  know the repo roots automap was given, so only automap itself may call them skipped). */
+ *  skipped by design. `strictIfNothingMapped` (the fallback) = on a device mapping nothing, a dir the doctor's copy of the rules calls
+ *  outside or denied still counts toward the error: such a dir can be a real project with memory (automap may have been given other
+ *  repo roots), and only automap's own answer may call it skipped. Empty and gone dirs hold no project memory to lose. */
 interface Coverage {
   mappedN: number;
   autoMapped: Array<{ encoded: string; name: string }>;   // not in the device config, mapped by automap on every sync run
   unsynced: Array<{ encoded: string; why?: string }>;
   skipped: Array<{ encoded: string; code: string; why: string }>;
   skippedBy: string;
-  outsideCounts: boolean;
+  strictIfNothingMapped: boolean;
 }
 
 const configMappedN = (f: Facts) => (f.config && f.config !== "invalid" ? Object.keys(f.config.mappings ?? {}).length : 0);
@@ -217,7 +218,7 @@ const configMappedN = (f: Facts) => (f.config && f.config !== "invalid" ? Object
 /** Fallback when automap's own answer is unavailable: the doctor's port of automap's skip rules (facts()). It cannot consult the MeCP
  *  gate, so a dir automap would map through the gate still counts as unsynced here. */
 function portCoverage(f: Facts, unavailable: string): Coverage {
-  return { mappedN: configMappedN(f), autoMapped: [], unsynced: f.unsynced.map((u) => ({ encoded: u.encoded })), skipped: f.skipped.map((s) => ({ encoded: s.encoded, code: s.code, why: s.why })), skippedBy: `the doctor's copy of claude-memory-sync automap's rules (automap's own answer unavailable: ${unavailable})`, outsideCounts: true };
+  return { mappedN: configMappedN(f), autoMapped: [], unsynced: f.unsynced.map((u) => ({ encoded: u.encoded })), skipped: f.skipped.map((s) => ({ encoded: s.encoded, code: s.code, why: s.why })), skippedBy: `the doctor's copy of claude-memory-sync automap's rules (automap's own answer unavailable: ${unavailable})`, strictIfNothingMapped: true };
 }
 
 /** SKIP-REASON codes (claude-memory-sync lib/automap.py skip_reason_lines) for dirs automap leaves unmapped by design. Every other
@@ -244,7 +245,7 @@ async function automapCoverage(ctx: Ctx, f: Facts, bash: string): Promise<Covera
     if (t[0] === "SKIP-REASON" && t.length >= 4) reasons.set(t[1]!, { code: t[2]!, why: t.slice(3).join(" ") });
   }
   const off = io.env.MEMORY_SYNC_AUTOMAP === "0";
-  const c: Coverage = { mappedN: configMappedN(f), autoMapped: [], unsynced: [], skipped: [], skippedBy: "claude-memory-sync automap", outsideCounts: false };
+  const c: Coverage = { mappedN: configMappedN(f), autoMapped: [], unsynced: [], skipped: [], skippedBy: "claude-memory-sync automap", strictIfNothingMapped: false };
   for (const u of f.unmapped) {
     const name = added.get(u.encoded), sk = reasons.get(u.encoded);
     const lossy = sk?.code === "gone" ? await lossyGone(ctx, u.encoded, sk.why) : null;
@@ -277,20 +278,20 @@ async function lossyGone(ctx: Ctx, encoded: string, why: string): Promise<string
 }
 
 function coverageCheck(c: Coverage): Check {
-  const outside = c.outsideCounts && c.mappedN + c.autoMapped.length === 0 ? c.skipped.filter((s) => s.code === "outside") : [];
-  const skipped = c.skipped.filter((s) => !outside.includes(s));
+  const counted = c.strictIfNothingMapped && c.mappedN + c.autoMapped.length === 0 ? c.skipped.filter((s) => s.code === "outside" || s.code === "denied") : [];
+  const skipped = c.skipped.filter((s) => !counted.includes(s));
   const byCode = new Map<string, number>(); for (const s of skipped) byCode.set(s.code, (byCode.get(s.code) ?? 0) + 1);
   const skippedNote = skipped.length ? ` — ${skipped.length} more skipped by ${c.skippedBy}, not counted (${[...byCode].map(([k, n]) => `${n} ${k}`).join(", ")})` : "";
   const list = (names: string[]) => names.slice(0, COVERAGE_MESSAGE_CAP).join(" ") + (names.length > COVERAGE_MESSAGE_CAP ? ` (+${names.length - COVERAGE_MESSAGE_CAP} more of ${names.length})` : "");
   const un = c.unsynced.map((u) => u.encoded);
   // details: every unsynced dir (bare name, or "name — why"), then every skipped dir with its class and reason.
-  const rows = [...c.unsynced.map((u) => (u.why ? `${u.encoded} — not synced: ${u.why}` : u.encoded)), ...outside.map((s) => `${s.encoded} — counted (outside, ${s.why}): only automap itself may skip it on a device that maps nothing`), ...skipped.map((s) => `${s.encoded} — skipped (${s.code}): ${s.why}`), ...c.autoMapped.map((a) => `${a.encoded} — mapped by claude-memory-sync automap as '${a.name}' on each sync run`)];
+  const rows = [...c.unsynced.map((u) => (u.why ? `${u.encoded} — not synced: ${u.why}` : u.encoded)), ...counted.map((s) => `${s.encoded} — counted (${s.code}: ${s.why}): only automap itself may skip it on a device that maps nothing`), ...skipped.map((s) => `${s.encoded} — skipped (${s.code}): ${s.why}`), ...c.autoMapped.map((a) => `${a.encoded} — mapped by claude-memory-sync automap as '${a.name}' on each sync run`)];
   const details = rows.some((r) => !un.includes(r)) || un.length > COVERAGE_MESSAGE_CAP ? { details: rows } : {};
   const mappedN = c.mappedN + c.autoMapped.length;
   const mapped = c.autoMapped.length ? `${mappedN} (${c.autoMapped.length} of them by claude-memory-sync automap on each sync run)` : `${mappedN}`;
-  if (mappedN === 0 && (un.length || outside.length)) {
-    const outsideNote = outside.length ? ` (${outside.length} outside the default repo roots; claude-memory-sync automap's own answer is unavailable, so they are not treated as skipped)` : "";
-    return { id: "coverage", status: "error", message: `device config maps NOTHING but memory dirs exist — sync is dead: ${list([...un, ...outside.map((s) => s.encoded)])}${outsideNote} — run bs onboard${skippedNote}`, ...details };
+  if (mappedN === 0 && (un.length || counted.length)) {
+    const countedNote = counted.length ? ` (${counted.length} outside the default repo roots or denied by name; claude-memory-sync automap's own answer is unavailable, so they are not treated as skipped)` : "";
+    return { id: "coverage", status: "error", message: `device config maps NOTHING but memory dirs exist — sync is dead: ${list([...un, ...counted.map((s) => s.encoded)])}${countedNote} — run bs onboard${skippedNote}`, ...details };
   }
   if (un.length) return { id: "coverage", status: "warn", message: `${mapped} mapped; these memory dirs are NOT synced: ${list(un)}${skippedNote}`, ...details };
   return { id: "coverage", status: "ok", message: `all ${mapped} memory dir(s) on this device are mapped${skippedNote}`, ...details };
