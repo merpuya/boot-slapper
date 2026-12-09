@@ -49,6 +49,33 @@ export function guessLogical(encoded: string, known: string[]): string | null {
   return best;
 }
 
+/** claude-memory-sync automap's skip classes (lib/automap.py classify/deny_reason): a memory dir it will never map, so it is not "unsynced". */
+export type SkipCode = "denied" | "outside" | "gone" | "empty";
+const DENY_SUBSTRINGS = ["archive", "paperclip", "worktree", "node-modules"];
+const DENY_PREFIXES = ["private-var-folders", "var-folders", "tmp-", "private-tmp"];
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+/** Claude Code's cwd → directory-name encoding. */
+export const encodeCwd = (p: string) => p.replace(/[^A-Za-z0-9]/g, "-");
+/** fnmatch over a name (`*`, `?`, `[set]`), enough for automap-deny.txt patterns. */
+function fnmatch(name: string, pat: string): boolean {
+  let re = "";
+  for (let i = 0; i < pat.length; i++) {
+    const c = pat[i]!;
+    if (c === "*") re += ".*";
+    else if (c === "?") re += ".";
+    else if (c === "[") { const j = pat.indexOf("]", i + 2); if (j < 0) re += "\\["; else { re += `[${pat.slice(i + 1, j).replace(/^!/, "^")}]`; i = j; } }
+    else re += c.replace(/[.+^${}()|\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`, "s").test(name);
+}
+export function denyReason(name: string, extra: string[]): string | null {
+  const low = name.toLowerCase();
+  for (const p of DENY_PREFIXES) if (low.startsWith(p)) return `name starts with '${p}'`;
+  for (const s of DENY_SUBSTRINGS) if (low.includes(s)) return `name contains '${s}'`;
+  for (const p of extra) if (fnmatch(name, p)) return `matches automap-deny.txt pattern '${p}'`;
+  return null;
+}
+
 async function readJson(io: Io, p: string): Promise<Record<string, unknown> | null | "invalid"> {
   const s = await io.readFile(p);
   if (s === null) return null;
@@ -62,6 +89,8 @@ interface Facts {
   configPath: string; config: DeviceConfig | null | "invalid"; known: string[];
   onDisk: Array<{ encoded: string; memoryDir: string }>;
   unmapped: Candidate[];          // on disk, not in mappings
+  skipped: Array<Candidate & { code: SkipCode; why: string }>;   // unmapped, and automap skips it with a reason: informational, not unsynced
+  unsynced: Candidate[];          // unmapped and not skipped: what the coverage check warns about
   mappable: Candidate[];          // unmapped with a guess that is not already a mapping key — the only ones apply adds headlessly
 }
 
@@ -76,7 +105,7 @@ async function syncRepoDir(io: Io, env: Ctx["env"]): Promise<string> {
 async function facts(ctx: Ctx): Promise<Facts> {
   const { io, env } = ctx; const o = ctx.opts as unknown as Opts;
   const repoDir = o.dir ?? (await syncRepoDir(io, env));
-  const f: Facts = { repoDir, repoPresent: await io.isDir(pj(env.os, repoDir, ".git")), scriptsMissing: [], configPath: pj(env.os, repoDir, "devices", `${env.label}.json`), config: null, known: [], onDisk: [], unmapped: [], mappable: [] };
+  const f: Facts = { repoDir, repoPresent: await io.isDir(pj(env.os, repoDir, ".git")), scriptsMissing: [], configPath: pj(env.os, repoDir, "devices", `${env.label}.json`), config: null, known: [], onDisk: [], unmapped: [], skipped: [], unsynced: [], mappable: [] };
   for (const s of HOOK_SCRIPTS) if (!(await io.exists(pj(env.os, env.claudeDir, "scripts", s)))) f.scriptsMissing.push(s);
   const projects = pj(env.os, env.claudeDir, "projects");
   for (const enc of (await io.readdir(projects)).sort()) {
@@ -90,8 +119,36 @@ async function facts(ctx: Ctx): Promise<Facts> {
   const mappings = f.config && f.config !== "invalid" ? (f.config.mappings ?? {}) : {};
   const mapped = new Set(Object.values(mappings).map((v) => norm(String(v), env.os)));
   for (const d of f.onDisk) if (!mapped.has(norm(d.memoryDir, env.os))) f.unmapped.push({ ...d, guess: guessLogical(d.encoded, f.known) });
+  const roots = [pj(env.os, env.home, "projects"), pj(env.os, env.home, "Documents", "Claude", "projects")].sort((a, b) => encodeCwd(b).length - encodeCwd(a).length);
+  const extra: string[] = [];
+  for (const line of (await io.readFile(pj(env.os, repoDir, "automap-deny.txt")))?.split(/\r?\n/) ?? []) { const t = line.split("#")[0]!.trim(); if (t) extra.push(t); }
+  for (const u of f.unmapped) {
+    const sk = await automapSkip(ctx, u, roots, extra);
+    if (sk) f.skipped.push({ ...u, ...sk }); else f.unsynced.push(u);
+  }
   f.mappable = f.unmapped.filter((u) => u.guess !== null && !(u.guess in mappings));
   return f;
+}
+
+/** The automap classes that mean "never mapped, by design"; null = a candidate nobody mapped (unsynced). MeCP's gate is not consulted here. */
+async function automapSkip(ctx: Ctx, u: Candidate, roots: string[], extra: string[]): Promise<{ code: SkipCode; why: string } | null> {
+  const { io, env } = ctx;
+  if (u.encoded === encodeCwd(env.claudeDir)) return (await walkFiles(io, env.os, u.memoryDir)).length ? null : { code: "empty", why: "empty memory dir (no files)" };
+  let cand: string | null = null;
+  for (const root of roots) {
+    const prefix = `${encodeCwd(root)}-`;
+    if (!u.encoded.startsWith(prefix)) continue;
+    const rest = u.encoded.slice(prefix.length);
+    if (!rest) return { code: "outside", why: `${root} itself` };
+    if (rest.startsWith("-")) return { code: "denied", why: "hidden dir under a repo root" };
+    if (!NAME_RE.test(rest)) return { code: "denied", why: "not a plain repo name" };
+    const why = denyReason(rest, extra);
+    if (why) return { code: "denied", why };
+    if (!(await io.isDir(pj(env.os, root, rest)))) return { code: "gone", why: `no ${root}/${rest} on this device` };
+    cand = rest; break;
+  }
+  if (cand === null) return { code: "outside", why: "not under a repo root" };
+  return (await walkFiles(io, env.os, u.memoryDir)).length ? null : { code: "empty", why: "empty memory dir (no files)" };
 }
 
 const syncBin = (f: Facts, os: Os) => bashPath(pj(os, f.repoDir, "bin", "sync-memory"));
@@ -180,12 +237,14 @@ export const projectMemory: Artifact = {
     const r = await io.exec(await bashCmd(io, env.os), [syncBin(f, env.os), "--device", env.label, "list"], { timeout: 30_000 });
     out.push(r.code === 0 ? { id: "resolves", status: "ok", message: "sync-memory list resolves this device's config" } : { id: "resolves", status: "error", message: "sync-memory list failed — device config unresolvable" });
     const mappedN = Object.keys(f.config.mappings ?? {}).length;
-    const un = f.unmapped.map((u) => u.encoded);
+    const un = f.unsynced.map((u) => u.encoded);
+    const byCode = new Map<SkipCode, number>(); for (const u of f.skipped) byCode.set(u.code, (byCode.get(u.code) ?? 0) + 1);
+    const skippedNote = f.skipped.length ? ` — ${f.skipped.length} more skipped by claude-memory-sync automap, not counted (${[...byCode].map(([c, n]) => `${n} ${c}`).join(", ")})` : "";
     const shown = un.slice(0, COVERAGE_MESSAGE_CAP).join(" ") + (un.length > COVERAGE_MESSAGE_CAP ? ` (+${un.length - COVERAGE_MESSAGE_CAP} more of ${un.length})` : "");
     const details = un.length > COVERAGE_MESSAGE_CAP ? { details: un } : {};
-    if (mappedN === 0 && un.length) out.push({ id: "coverage", status: "error", message: `device config maps NOTHING but memory dirs exist — sync is dead: ${shown} — run bs onboard`, ...details });
-    else if (un.length) out.push({ id: "coverage", status: "warn", message: `${mappedN} mapped; these memory dirs are NOT synced: ${shown}`, ...details });
-    else out.push({ id: "coverage", status: "ok", message: `all ${mappedN} memory dir(s) on this device are mapped` });
+    if (mappedN === 0 && un.length) out.push({ id: "coverage", status: "error", message: `device config maps NOTHING but memory dirs exist — sync is dead: ${shown} — run bs onboard${skippedNote}`, ...details });
+    else if (un.length) out.push({ id: "coverage", status: "warn", message: `${mappedN} mapped; these memory dirs are NOT synced: ${shown}${skippedNote}`, ...details });
+    else out.push({ id: "coverage", status: "ok", message: `all ${mappedN} memory dir(s) on this device are mapped${skippedNote}` });
     return out;
   },
 
