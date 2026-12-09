@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bashCmd, bashPath, fwd, guessLogical, projectMemory } from "../../../src/artifacts/project-memory.ts";
+import { bashCmd, bashPath, denyReason, fwd, guessLogical, projectMemory } from "../../../src/artifacts/project-memory.ts";
 import type { FakeIo } from "../../../src/engine/io.ts";
 import { makeCtx } from "../helpers.ts";
 
@@ -31,6 +31,50 @@ describe("guessLogical", () => {
     expect(fwd("C:\\Users\\t\\.claude\\projects\\x\\memory")).toBe("C:/Users/t/.claude/projects/x/memory");
     expect(bashPath("C:\\Users\\t\\projects\\claude-memory-sync\\bin\\sync-memory")).toBe("/c/Users/t/projects/claude-memory-sync/bin/sync-memory");
     expect(bashPath("/h/projects/claude-memory-sync/bin/sync-memory")).toBe("/h/projects/claude-memory-sync/bin/sync-memory");
+  });
+});
+
+describe("automap-deny.txt globs match like Python fnmatch (CPython 3.14 results)", () => {
+  const m = (name: string, pat: string) => denyReason(name, [pat]) !== null;
+  it("an out-of-order character range matches nothing and never throws; negated, it matches any one character", () => {
+    expect(() => denyReason("abc", ["[z-a]*"])).not.toThrow();
+    expect(m("abc", "[z-a]*")).toBe(false);
+    expect(m("zed", "[z-a]*")).toBe(false);
+    expect(m("abc", "[!z-a]*")).toBe(true);
+    expect(m("bx", "[c-a-z]x")).toBe(false);   // c-a dropped; what is left is a literal '-' and 'z'
+    expect(m("-x", "[c-a-z]x")).toBe(true);
+  });
+  it("a leading ^ is a literal; only ! negates", () => {
+    expect(m("^x", "[^a]*")).toBe(true);
+    expect(m("ax", "[^a]*")).toBe(true);
+    expect(m("bx", "[^a]*")).toBe(false);
+    expect(m("ax", "[!a]*")).toBe(false);
+    expect(m("bx", "[!a]*")).toBe(true);
+  });
+  it("a ] right after [ or [! is a literal member of the set", () => {
+    expect(m("xa", "[]x]*")).toBe(true);
+    expect(m("]a", "[]x]*")).toBe(true);
+    expect(m("ya", "[]x]*")).toBe(false);
+    expect(m("ax", "[!]x]*")).toBe(true);
+    expect(m("xa", "[!]x]*")).toBe(false);
+    expect(m("]a", "[!]x]*")).toBe(false);
+  });
+  it("hyphens, unclosed and empty brackets", () => {
+    expect(m("dx", "[a-c-e]x")).toBe(false);
+    expect(m("-x", "[a-c-e]x")).toBe(true);
+    expect(m("-x", "[a-]x")).toBe(true);
+    expect(m("[x", "[x")).toBe(true);
+    expect(m("[]", "[]")).toBe(true);
+  });
+  it("case-sensitive on posix, case-insensitive on win32 (Python's normcase)", () => {
+    expect(denyReason("Dotfiles", ["dot*"])).toBeNull();
+    expect(denyReason("Dotfiles", ["dot*"], "win32")).not.toBeNull();
+  });
+  it("a bad range in the deny file does not abort the coverage check", async () => {
+    const { ctx, io } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, MEM("-h-projects-dotfiles")], files: { ...scripts, [`${REPO}/automap-deny.txt`]: "[z-a]*\n", [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: { mecp: MEM("-h-projects-mecp") } }) } });
+    fakes(io);
+    expect((await projectMemory.verify(ctx)).find((c) => c.id === "coverage")).toMatchObject({ status: "warn", message: expect.stringContaining("-h-projects-dotfiles") });
+    await expect(projectMemory.detect(ctx)).resolves.toMatchObject({ kind: "drifted" });
   });
 });
 

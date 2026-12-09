@@ -56,23 +56,62 @@ const DENY_PREFIXES = ["private-var-folders", "var-folders", "tmp-", "private-tm
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 /** Claude Code's cwd → directory-name encoding. */
 export const encodeCwd = (p: string) => p.replace(/[^A-Za-z0-9]/g, "-");
-/** fnmatch over a name (`*`, `?`, `[set]`), enough for automap-deny.txt patterns. */
-function fnmatch(name: string, pat: string): boolean {
+/** One `[...]` body (between the brackets) as a JS character class, following CPython's fnmatch.translate (3.12+): `!` negates,
+ *  a leading `^` is a literal, a `]` right after `[` or `[!` is a literal, and an out-of-order range such as `z-a` is dropped, so
+ *  `[z-a]` matches nothing and `[!z-a]` matches any one character. Never throws. */
+function globClass(stuff: string): string {
+  const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/-/g, "\\-").replace(/]/g, "\\]");
+  let body: string;
+  if (!stuff.includes("-")) body = stuff.replace(/\\/g, "\\\\").replace(/]/g, "\\]");
+  else {
+    const chunks: string[] = [];
+    let i = 0, k = stuff[0] === "!" ? 2 : 1;
+    for (;;) {
+      k = stuff.indexOf("-", k);
+      if (k < 0) break;
+      chunks.push(stuff.slice(i, k)); i = k + 1; k += 3;
+    }
+    const last = stuff.slice(i);
+    if (last) chunks.push(last); else chunks[chunks.length - 1] += "-";
+    for (let j = chunks.length - 1; j > 0; j--) {   // drop empty ranges: invalid in a regex, matching nothing in fnmatch
+      const a = chunks[j - 1]!, b = chunks[j]!;
+      if (a[a.length - 1]! > b[0]!) { chunks[j - 1] = a.slice(0, -1) + b.slice(1); chunks.splice(j, 1); }
+    }
+    body = chunks.map(esc).join("-");
+  }
+  if (!body) return "(?!)";
+  if (body === "!") return "[^]";
+  if (body[0] === "!") return `[^${body.slice(1)}]`;
+  if (body[0] === "^") return `[\\${body}]`;
+  return `[${body}]`;
+}
+
+/** Python fnmatch.fnmatch over a name (`*`, `?`, `[set]`, `[!set]`), as automap applies automap-deny.txt patterns.
+ *  Case-insensitive on win32, where Python's os.path.normcase lowercases both sides. */
+export function fnmatch(name: string, pat: string, os: string = "posix"): boolean {
+  if (os === "win32") { name = name.toLowerCase(); pat = pat.toLowerCase(); }
   let re = "";
-  for (let i = 0; i < pat.length; i++) {
-    const c = pat[i]!;
+  const n = pat.length;
+  for (let i = 0; i < n;) {
+    const c = pat[i++]!;
     if (c === "*") re += ".*";
     else if (c === "?") re += ".";
-    else if (c === "[") { const j = pat.indexOf("]", i + 2); if (j < 0) re += "\\["; else { re += `[${pat.slice(i + 1, j).replace(/^!/, "^")}]`; i = j; } }
-    else re += c.replace(/[.+^${}()|\\]/g, "\\$&");
+    else if (c === "[") {
+      let j = i;
+      if (j < n && pat[j] === "!") j++;
+      if (j < n && pat[j] === "]") j++;
+      while (j < n && pat[j] !== "]") j++;
+      if (j >= n) re += "\\[";
+      else { re += globClass(pat.slice(i, j)); i = j + 1; }
+    } else re += c.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   }
-  return new RegExp(`^${re}$`, "s").test(name);
+  return new RegExp(`^(?:${re})$`, "s").test(name);
 }
-export function denyReason(name: string, extra: string[]): string | null {
+export function denyReason(name: string, extra: string[], os: string = "posix"): string | null {
   const low = name.toLowerCase();
   for (const p of DENY_PREFIXES) if (low.startsWith(p)) return `name starts with '${p}'`;
   for (const s of DENY_SUBSTRINGS) if (low.includes(s)) return `name contains '${s}'`;
-  for (const p of extra) if (fnmatch(name, p)) return `matches automap-deny.txt pattern '${p}'`;
+  for (const p of extra) if (fnmatch(name, p, os)) return `matches automap-deny.txt pattern '${p}'`;
   return null;
 }
 
@@ -142,7 +181,7 @@ async function automapSkip(ctx: Ctx, u: Candidate, roots: string[], extra: strin
     if (!rest) return { code: "outside", why: `${root} itself` };
     if (rest.startsWith("-")) return { code: "denied", why: "hidden dir under a repo root" };
     if (!NAME_RE.test(rest)) return { code: "denied", why: "not a plain repo name" };
-    const why = denyReason(rest, extra);
+    const why = denyReason(rest, extra, env.os);
     if (why) return { code: "denied", why };
     if (!(await io.isDir(pj(env.os, root, rest)))) return { code: "gone", why: `no ${root}/${rest} on this device` };
     cand = rest; break;
