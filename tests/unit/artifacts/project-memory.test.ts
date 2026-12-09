@@ -187,7 +187,8 @@ describe("project-memory", () => {
     const checks = await projectMemory.verify(dead);
     expect(checks.map((c) => [c.id, c.status])).toEqual([["repo", "ok"], ["hook-scripts", "error"], ["device-config", "ok"], ["resolves", "ok"], ["coverage", "error"]]);
     expect(checks[4].message).toMatch(/maps NOTHING but memory dirs exist — sync is dead: -h-projects-mecp -h-projects-mecp-handoffs -h-projects-scratch/);
-    expect(ioDead.calls.filter((c) => c.cmd === "bash").map((c) => c.args.slice(1))).toEqual([["--device", "BOX", "list"]]);
+    // list, then automap's own read-only, offline answer for the unmapped dirs (never --apply)
+    expect(ioDead.calls.filter((c) => c.cmd === "bash").map((c) => c.args.slice(1))).toEqual([["--device", "BOX", "list"], ["--device", "BOX", "map", "--check", "--offline"]]);
 
     const { ctx: partial, io: ioPartial } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, ...memDirs], files: { ...scripts, [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: { mecp: MEM("-h-projects-mecp") } }) } });
     fakes(ioPartial, { list: 1 });
@@ -209,7 +210,7 @@ describe("project-memory", () => {
     io.files.delete(`${EMPTY}/MEMORY.md`);
     const cov = (await projectMemory.verify(ctx)).find((c) => c.id === "coverage")!;
     expect(cov.status).toBe("warn");
-    expect(cov.message).toMatch(/^1 mapped; these memory dirs are NOT synced: -h-projects-dotfiles — 5 more skipped by the doctor's copy of claude-memory-sync automap's rules, not counted /);
+    expect(cov.message).toMatch(/^1 mapped; these memory dirs are NOT synced: -h-projects-dotfiles — 5 more skipped by the doctor's copy of claude-memory-sync automap's rules \(automap's own answer unavailable: sync-memory map --check --offline printed no plan\), not counted /);
     expect(cov.message).toMatch(/\(2 denied, 1 gone, 1 empty, 1 outside\)$/);
     // the skipped names ride in details, each with its class and reason, after the unsynced ones
     expect(cov.details?.[0]).toBe("-h-projects-dotfiles");
@@ -247,6 +248,111 @@ describe("project-memory", () => {
     const cov = (await projectMemory.verify(ctx)).find((c) => c.id === "coverage")!;
     expect(cov).toMatchObject({ status: "ok", message: expect.stringMatching(/^all 0 memory dir\(s\) on this device are mapped — 3 more skipped .*\(1 gone, 1 empty, 1 denied\)$/) });
     expect(cov.details).toHaveLength(3);
+  });
+
+  describe("coverage from claude-memory-sync automap's own answer (sync-memory map --check --offline)", () => {
+    const cfg = (mappings: Record<string, string>) => ({ [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings }) });
+    /** automap.py map --check output: header, a "would add" row per auto-mapped dir, a SKIP-REASON row per unsynced or skipped dir. */
+    const answer = (adds: Array<[string, string]>, reasons: Array<[string, string, string]>, mapped = 1) => [
+      `device config: ${REPO}/devices/BOX.json`, `already mapped: ${mapped}`,
+      ...adds.map(([name, enc]) => `  would add ${name.padEnd(24)} ${MEM(enc)}  [mecp]`),
+      ...reasons.map(([enc, code]) => `  skip[${code}] ${enc}  (x)`),
+      ...reasons.map(([enc, code, text]) => `SKIP-REASON\t${enc}\t${code}\t${text}`),
+      "(dry-run; re-run with --apply to write it)", "",
+    ].join("\n");
+    async function run(o: { mappings: Record<string, string>; dirs: string[]; stdout: string; code?: number; env?: Record<string, string>; empty?: string[] }) {
+      const { ctx, io } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX", ...o.env }, dirs: [...repoDirs, ...o.dirs], files: { ...scripts, ...cfg(o.mappings) } });
+      io.on((c, a) => c === "bash" && a[3] === "map", () => ({ code: o.code ?? 0, stdout: o.stdout, stderr: "" }));
+      fakes(io);
+      for (const e of o.empty ?? []) io.files.delete(`${e}/MEMORY.md`);
+      const checks = await projectMemory.verify(ctx);
+      return { cov: checks.find((c) => c.id === "coverage")!, io };
+    }
+    const OUT = "-private-tmp-x", EMPTY = "-h-projects-emptyone";
+
+    it("a dir automap maps through its MeCP gate is synced; its skips are informational with names in details; only the rest warns", async () => {
+      const { cov, io } = await run({
+        mappings: { mecp: MEM("-h-projects-mecp") }, empty: [MEM(EMPTY)],
+        dirs: [MEM("-h-projects-mecp"), MEM("-h-projects-dotfiles"), MEM("-h-projects-scratch"), MEM(OUT), "/h/projects/emptyone", MEM(EMPTY)],
+        stdout: answer([["dotfiles", "-h-projects-dotfiles"]], [["-h-projects-scratch", "unknown-repo", "MeCP has no project with repo/slug 'scratch'"], [OUT, "outside", "not under ~/Documents/Claude/projects or ~/projects"], [EMPTY, "empty", "empty memory dir (no files)"]]),
+        code: 1,
+      });
+      expect(cov.status).toBe("warn");
+      expect(cov.message).toBe("2 (1 of them by claude-memory-sync automap on each sync run) mapped; these memory dirs are NOT synced: -h-projects-scratch — 2 more skipped by claude-memory-sync automap, not counted (1 empty, 1 outside)");
+      expect(cov.details).toEqual([
+        "-h-projects-scratch — not synced: unknown-repo: MeCP has no project with repo/slug 'scratch'",
+        "-h-projects-emptyone — skipped (empty): empty memory dir (no files)",
+        "-private-tmp-x — skipped (outside): not under ~/Documents/Claude/projects or ~/projects",
+        "-h-projects-dotfiles — mapped by claude-memory-sync automap as 'dotfiles' on each sync run",
+      ]);
+      const call = io.calls.find((c) => c.args[3] === "map")!;
+      expect(call.args.slice(1)).toEqual(["--device", "BOX", "map", "--check", "--offline"]);   // read-only, offline: never --apply
+    });
+
+    it("every unmapped dir auto-mapped or skipped by automap: ok", async () => {
+      const { cov } = await run({
+        mappings: { mecp: MEM("-h-projects-mecp") },
+        dirs: [MEM("-h-projects-mecp"), MEM("-h-projects-dotfiles"), MEM(OUT)],
+        stdout: answer([["dotfiles", "-h-projects-dotfiles"]], [[OUT, "outside", "not under ~/projects"]]),
+      });
+      expect(cov).toMatchObject({ status: "ok", message: "all 2 (1 of them by claude-memory-sync automap on each sync run) memory dir(s) on this device are mapped — 1 more skipped by claude-memory-sync automap, not counted (1 outside)" });
+    });
+
+    it("a device mapping nothing: ok when automap itself skips every dir, or maps them; error when anything is left", async () => {
+      const skippedOnly = await run({ mappings: {}, dirs: [MEM(OUT)], stdout: answer([], [[OUT, "outside", "not under ~/projects"]], 0) });
+      expect(skippedOnly.cov).toMatchObject({ status: "ok", message: expect.stringMatching(/^all 0 memory dir\(s\) on this device are mapped — 1 more skipped by claude-memory-sync automap, not counted \(1 outside\)$/) });
+      const autoOnly = await run({ mappings: {}, dirs: [MEM("-h-projects-dotfiles")], stdout: answer([["dotfiles", "-h-projects-dotfiles"]], [], 0) });
+      expect(autoOnly.cov.status).toBe("ok");
+      for (const [code, text] of [["unknown-repo", "MeCP has no project with repo/slug 'scratch'"], ["name-conflict", "logical name 'scratch' already maps to /x"], ["gate-unavailable", "MeCP gate unavailable; not mapped"], ["some-future-code", "?"]]) {
+        const left = await run({ mappings: {}, dirs: [MEM("-h-projects-scratch"), MEM(OUT)], stdout: answer([], [["-h-projects-scratch", code!, text!], [OUT, "outside", "not under ~/projects"]], 0), code: code === "gate-unavailable" ? 3 : 1 });
+        expect(left.cov.status, code).toBe("error");
+        expect(left.cov.message).toMatch(/^device config maps NOTHING but memory dirs exist — sync is dead: -h-projects-scratch — run bs onboard — 1 more skipped by claude-memory-sync automap/);
+        expect(left.cov.details?.[0]).toMatch(/^-h-projects-scratch — not synced: /);
+      }
+    });
+
+    it("a dir on disk that automap's answer does not mention counts as unsynced", async () => {
+      const { cov } = await run({ mappings: { mecp: MEM("-h-projects-mecp") }, dirs: [MEM("-h-projects-mecp"), MEM("-h-projects-scratch")], stdout: answer([], []) });
+      expect(cov).toMatchObject({ status: "warn", details: ["-h-projects-scratch — not synced: not in the output of sync-memory map --check --offline"] });
+    });
+
+    it("automap calls a lossily encoded project gone: it still counts as unsynced", async () => {
+      const { cov } = await run({ mappings: {}, dirs: ["/h/projects/my_repo", MEM("-h-projects-my-repo")], stdout: answer([], [["-h-projects-my-repo", "gone", "no ~/projects/my-repo on this device (nested path or deleted repo)"]], 0) });
+      expect(cov.status).toBe("error");
+      expect(cov.details).toEqual(["-h-projects-my-repo — not synced: automap calls it gone, but /h/projects/my_repo exists and encodes to the same dir"]);
+      const gone = await run({ mappings: {}, dirs: [MEM("-h-projects-my-repo")], stdout: answer([], [["-h-projects-my-repo", "gone", "no ~/projects/my-repo on this device (nested path or deleted repo)"]], 0) });
+      expect(gone.cov.status).toBe("ok");
+    });
+
+    it("MEMORY_SYNC_AUTOMAP=0: sync runs do not auto-map, so a dir automap would add is not synced", async () => {
+      const { cov } = await run({ mappings: { mecp: MEM("-h-projects-mecp") }, env: { MEMORY_SYNC_AUTOMAP: "0" }, dirs: [MEM("-h-projects-mecp"), MEM("-h-projects-dotfiles")], stdout: answer([["dotfiles", "-h-projects-dotfiles"]], []) });
+      expect(cov).toMatchObject({ status: "warn", message: expect.stringMatching(/^1 mapped; these memory dirs are NOT synced: -h-projects-dotfiles$/) });
+      expect(cov.details?.[0]).toMatch(/MEMORY_SYNC_AUTOMAP=0/);
+    });
+
+    it("no usable answer (usage error, missing python, unrecognised output): falls back to the doctor's copy of the rules and says why", async () => {
+      for (const [code, stdout] of [[2, ""], [127, ""], [1, "Traceback (most recent call last):\n"]] as const) {
+        const { cov } = await run({ mappings: { mecp: MEM("-h-projects-mecp") }, dirs: [MEM("-h-projects-mecp"), MEM("-h-projects-dotfiles"), MEM(OUT)], stdout, code });
+        expect(cov.status).toBe("warn");   // the fallback cannot see the MeCP gate: dotfiles still counts
+        expect(cov.message).toMatch(new RegExp(`automap's own answer unavailable: sync-memory map --check --offline ${code === 1 ? "printed no plan" : `exited ${code}`}`));
+      }
+    });
+
+    it("nothing unmapped: automap is not asked", async () => {
+      const { cov, io } = await run({ mappings: { mecp: MEM("-h-projects-mecp") }, dirs: [MEM("-h-projects-mecp")], stdout: "" });
+      expect(cov).toMatchObject({ status: "ok", message: "all 1 memory dir(s) on this device are mapped" });
+      expect(io.calls.some((c) => c.args[3] === "map")).toBe(false);
+    });
+
+    it("win32: parses automap's backslashed memory paths", async () => {
+      const home = "C:\\Users\\t"; const repo = `${home}\\projects\\claude-memory-sync`; const enc = "-C-Users-t-projects-x"; const mem = `${home}\\.claude\\projects\\${enc}\\memory`;
+      const { ctx, io } = await mkCtx({ platform: "win32", home, opts, env: { DEVICE_LABEL: "testbox" }, dirs: [`${repo}\\.git`, `${repo}\\projects\\x`, mem], files: { "C:\\Program Files\\Git\\bin\\bash.exe": "", [`${repo}\\devices\\testbox.json`]: JSON.stringify({ device_label: "testbox", platform: "win32", mappings: {} }), [`${home}\\.claude\\scripts\\memory-auto-sync.mjs`]: "", [`${home}\\.claude\\scripts\\load-mecp-context.mjs`]: "" } });
+      io.on((c, a) => c === "git" && a[0] === "--exec-path", () => ({ code: 0, stdout: "C:/Program Files/Git/mingw64/libexec/git-core\n", stderr: "" }));
+      io.on((c, a) => c.endsWith("bash.exe") && a[3] === "map", () => ({ code: 0, stdout: `device config: ${repo}\\devices\\testbox.json\r\nalready mapped: 0\r\n  would add x                        ${mem}  [mecp]\r\n`, stderr: "" }));
+      io.on((c) => c.endsWith("bash.exe"), () => ({ code: 0, stdout: "", stderr: "" }));
+      const cov = (await projectMemory.verify(ctx)).find((c) => c.id === "coverage")!;
+      expect(cov).toMatchObject({ status: "ok", details: [`${enc} — mapped by claude-memory-sync automap as 'x' on each sync run`] });
+    });
   });
 
   it("a project whose name encodes lossily (my_repo, my.repo → my-repo) is not gone: its memory still counts", async () => {
