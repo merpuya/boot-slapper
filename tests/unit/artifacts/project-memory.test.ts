@@ -209,15 +209,44 @@ describe("project-memory", () => {
     io.files.delete(`${EMPTY}/MEMORY.md`);
     const cov = (await projectMemory.verify(ctx)).find((c) => c.id === "coverage")!;
     expect(cov.status).toBe("warn");
-    expect(cov.message).toMatch(/^1 mapped; these memory dirs are NOT synced: -h-projects-dotfiles — 5 more skipped by claude-memory-sync automap, not counted /);
+    expect(cov.message).toMatch(/^1 mapped; these memory dirs are NOT synced: -h-projects-dotfiles — 5 more skipped by the doctor's copy of claude-memory-sync automap's rules, not counted /);
     expect(cov.message).toMatch(/\(2 denied, 1 gone, 1 empty, 1 outside\)$/);
+    // the skipped names ride in details, each with its class and reason, after the unsynced ones
+    expect(cov.details?.[0]).toBe("-h-projects-dotfiles");
+    expect(cov.details?.slice(1).sort()).toEqual([
+      "-h-projects--overnight-1 — skipped (denied): hidden dir under a repo root",
+      "-h-projects-deleted-repo — skipped (gone): no /h/projects/deleted-repo on this device",
+      "-h-projects-emptyone — skipped (empty): empty memory dir (no files)",
+      "-h-projects-old-archive — skipped (denied): name contains 'archive'",
+      "-private-tmp-x — skipped (outside): not under a repo root",
+    ]);
   });
 
-  it("coverage is ok when every unmapped dir is skipped, and error-free even with nothing mapped", async () => {
+  it("coverage is ok when every unmapped dir is skipped and something is mapped", async () => {
     const OUT = MEM("-private-tmp-x");
-    const { ctx, io } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, OUT], files: { ...scripts, [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: {} }) } });
+    const { ctx, io } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, OUT], files: { ...scripts, [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: { mecp: MEM("-h-projects-mecp") } }) } });
     fakes(io);
-    expect((await projectMemory.verify(ctx)).find((c) => c.id === "coverage")).toMatchObject({ status: "ok", message: expect.stringMatching(/^all 0 memory dir\(s\) .* mapped — 1 more skipped .*\(1 outside\)$/) });
+    expect((await projectMemory.verify(ctx)).find((c) => c.id === "coverage")).toMatchObject({ status: "ok", message: expect.stringMatching(/^all 1 memory dir\(s\) .* mapped — 1 more skipped .*\(1 outside\)$/), details: ["-private-tmp-x — skipped (outside): not under a repo root"] });
+  });
+
+  it("a device mapping nothing still errors on dirs outside the default repo roots: only automap itself may call them skipped", async () => {
+    const OUT = MEM("-private-tmp-x"), ELSEWHERE = MEM("-h-code-realrepo");
+    const { ctx, io } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, OUT, ELSEWHERE, "/h/code/realrepo"], files: { ...scripts, [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: {} }) } });
+    fakes(io);
+    const cov = (await projectMemory.verify(ctx)).find((c) => c.id === "coverage")!;
+    expect(cov.status).toBe("error");
+    expect(cov.message).toMatch(/^device config maps NOTHING but memory dirs exist — sync is dead: -h-code-realrepo -private-tmp-x \(2 outside the default repo roots;/);
+    expect(cov.details).toHaveLength(2);
+  });
+
+  it("a device mapping nothing whose only memory dirs are empty, denied or gone is ok, with the names in details", async () => {
+    const EMPTY = MEM("-h-projects-emptyone");
+    const { ctx, io } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, "/h/projects/emptyone", EMPTY, MEM("-h-projects-old-archive"), MEM("-h-projects-deleted-repo")], files: { ...scripts, [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: {} }) } });
+    fakes(io);
+    io.files.delete(`${EMPTY}/MEMORY.md`);
+    const cov = (await projectMemory.verify(ctx)).find((c) => c.id === "coverage")!;
+    expect(cov).toMatchObject({ status: "ok", message: expect.stringMatching(/^all 0 memory dir\(s\) on this device are mapped — 3 more skipped .*\(1 gone, 1 empty, 1 denied\)$/) });
+    expect(cov.details).toHaveLength(3);
   });
 
   it("a project whose name encodes lossily (my_repo, my.repo → my-repo) is not gone: its memory still counts", async () => {
