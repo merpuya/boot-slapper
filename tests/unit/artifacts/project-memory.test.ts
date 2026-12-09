@@ -220,6 +220,19 @@ describe("project-memory", () => {
     expect((await projectMemory.verify(ctx)).find((c) => c.id === "coverage")).toMatchObject({ status: "ok", message: expect.stringMatching(/^all 0 memory dir\(s\) .* mapped — 1 more skipped .*\(1 outside\)$/) });
   });
 
+  it("a project whose name encodes lossily (my_repo, my.repo → my-repo) is not gone: its memory still counts", async () => {
+    for (const real of ["/h/projects/my_repo", "/h/projects/my.repo"]) {
+      for (const [mappings, status] of [[{}, "error"], [{ mecp: MEM("-h-projects-mecp") }, "warn"]] as const) {
+        const { ctx, io } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, real, MEM("-h-projects-my-repo")], files: { ...scripts, [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings }) } });
+        fakes(io);
+        const cov = (await projectMemory.verify(ctx)).find((c) => c.id === "coverage")!;
+        expect(cov.status, `${real} with ${Object.keys(mappings).length} mapping(s)`).toBe(status);
+        expect(cov.message).toContain("-h-projects-my-repo");
+        expect(cov.message).not.toMatch(/\bgone\b/);
+      }
+    }
+  });
+
   it("automap-deny.txt in the sync repo adds denied names", async () => {
     const { ctx, io } = await mkCtx({ opts, env: { DEVICE_LABEL: "BOX" }, dirs: [...repoDirs, MEM("-h-projects-dotfiles")], files: { ...scripts, [`${REPO}/automap-deny.txt`]: "dot*  # no dotfiles\n", [`${REPO}/devices/BOX.json`]: JSON.stringify({ device_label: "BOX", platform: "darwin", mappings: { mecp: MEM("-h-projects-mecp") } }) } });
     fakes(io);

@@ -183,11 +183,18 @@ async function automapSkip(ctx: Ctx, u: Candidate, roots: string[], extra: strin
     if (!NAME_RE.test(rest)) return { code: "denied", why: "not a plain repo name" };
     const why = denyReason(rest, extra, env.os);
     if (why) return { code: "denied", why };
-    if (!(await io.isDir(pj(env.os, root, rest)))) return { code: "gone", why: `no ${root}/${rest} on this device` };
+    if (!(await io.isDir(pj(env.os, root, rest))) && !(await lossyProjectDir(io, env.os, root, rest))) return { code: "gone", why: `no ${root}/${rest} on this device` };
     cand = rest; break;
   }
   if (cand === null) return { code: "outside", why: "not under a repo root" };
   return (await walkFiles(io, env.os, u.memoryDir)).length ? null : { code: "empty", why: "empty memory dir (no files)" };
+}
+
+/** A real dir under ROOT whose name encodes to REST (my_repo and my.repo both encode to my-repo), or null. The encoding is lossy,
+ *  so a missing ROOT/REST alone does not make the project gone. */
+export async function lossyProjectDir(io: Io, os: Os, root: string, rest: string): Promise<string | null> {
+  for (const n of (await io.readdir(root)).sort()) if (n !== rest && encodeCwd(n) === rest && (await io.isDir(pj(os, root, n)))) return n;
+  return null;
 }
 
 const syncBin = (f: Facts, os: Os) => bashPath(pj(os, f.repoDir, "bin", "sync-memory"));
